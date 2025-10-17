@@ -10,6 +10,14 @@
 (define-constant err-recovery-expired (err u108))
 (define-constant err-invalid-threshold (err u109))
 
+(define-constant err-already-tracked (err u202))
+(define-constant err-invalid-score (err u203))
+
+(define-constant max-reputation u1000)
+(define-constant approval-points u50)
+(define-constant initiation-points u75)
+(define-constant base-reputation u100)
+
 (define-constant recovery-window u144)
 (define-constant min-guardians u3)
 (define-constant max-guardians u10)
@@ -161,3 +169,102 @@
       { owner: tx-sender }
       (merge identity-data { is-active: false }))
     (ok true)))
+
+
+(define-map guardian-stats
+  { guardian: principal }
+  {
+    total-approvals: uint,
+    total-initiations: uint,
+    reputation-score: uint,
+    first-action-at: uint,
+    last-action-at: uint
+  })
+
+(define-map guardian-identity-interactions
+  { guardian: principal, identity-owner: principal }
+  { interactions: uint, last-interaction: uint })
+
+(define-read-only (get-guardian-stats (guardian principal))
+  (map-get? guardian-stats { guardian: guardian }))
+
+(define-read-only (get-guardian-reputation (guardian principal))
+  (match (map-get? guardian-stats { guardian: guardian })
+    stats (ok (get reputation-score stats))
+    (ok base-reputation)))
+
+(define-read-only (get-interaction-count (guardian principal) (identity-owner principal))
+  (match (map-get? guardian-identity-interactions 
+    { guardian: guardian, identity-owner: identity-owner })
+    data (get interactions data)
+    u0))
+
+(define-read-only (calculate-reputation-level (reputation uint))
+  (if (<= reputation u200) "novice"
+    (if (<= reputation u400) "trusted"
+      (if (<= reputation u700) "veteran"
+        (if (<= reputation u900) "elite" "legendary")))))
+
+(define-public (initialize-guardian (guardian principal))
+  (let ((current-block stacks-block-height))
+    (asserts! (is-none (map-get? guardian-stats { guardian: guardian })) 
+      err-already-tracked)
+    (map-set guardian-stats
+      { guardian: guardian }
+      {
+        total-approvals: u0,
+        total-initiations: u0,
+        reputation-score: base-reputation,
+        first-action-at: current-block,
+        last-action-at: current-block
+      })
+    (ok true)))
+
+
+(define-public (record-approval (guardian principal) (identity-owner principal))
+  (let ((current-block stacks-block-height)
+        (stats (unwrap! (map-get? guardian-stats { guardian: guardian }) 
+          err-not-found))
+        (new-approvals (+ (get total-approvals stats) u1))
+        (calculated-rep (+ (get reputation-score stats) approval-points))
+        (new-reputation (if (> calculated-rep max-reputation) max-reputation calculated-rep)))
+    (map-set guardian-stats
+      { guardian: guardian }
+      (merge stats {
+        total-approvals: new-approvals,
+        reputation-score: new-reputation,
+        last-action-at: current-block
+      }))
+    (update-interaction guardian identity-owner)
+    (ok new-reputation)))
+
+(define-public (record-initiation (guardian principal) (identity-owner principal))
+  (let ((current-block stacks-block-height)
+        (stats (unwrap! (map-get? guardian-stats { guardian: guardian }) 
+          err-not-found))
+        (new-initiations (+ (get total-initiations stats) u1))
+        (calculated-rep (+ (get reputation-score stats) initiation-points))
+        (new-reputation (if (> calculated-rep max-reputation) max-reputation calculated-rep)))
+    (map-set guardian-stats
+      { guardian: guardian }
+      (merge stats {
+        total-initiations: new-initiations,
+        reputation-score: new-reputation,
+        last-action-at: current-block
+      }))
+    (update-interaction guardian identity-owner)
+    (ok new-reputation)))
+
+(define-private (update-interaction (guardian principal) (identity-owner principal))
+  (let ((current-block stacks-block-height)
+        (current-data (map-get? guardian-identity-interactions 
+          { guardian: guardian, identity-owner: identity-owner })))
+    (match current-data
+      data (map-set guardian-identity-interactions
+        { guardian: guardian, identity-owner: identity-owner }
+        { interactions: (+ (get interactions data) u1), 
+          last-interaction: current-block })
+      (map-set guardian-identity-interactions
+        { guardian: guardian, identity-owner: identity-owner }
+        { interactions: u1, last-interaction: current-block }))
+    true))
