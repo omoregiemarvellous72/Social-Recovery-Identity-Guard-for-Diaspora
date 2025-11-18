@@ -22,6 +22,10 @@
 (define-constant min-guardians u3)
 (define-constant max-guardians u10)
 
+(define-constant decay-threshold-blocks u1008)
+(define-constant decay-penalty u25)
+(define-constant min-reputation u50)
+
 (define-map identities 
   { owner: principal }
   { 
@@ -268,3 +272,33 @@
         { guardian: guardian, identity-owner: identity-owner }
         { interactions: u1, last-interaction: current-block }))
     true))
+
+(define-read-only (calculate-decay-penalty (guardian principal))
+  (match (map-get? guardian-stats { guardian: guardian })
+    stats
+      (let ((blocks-inactive (- stacks-block-height (get last-action-at stats))))
+        (if (>= blocks-inactive decay-threshold-blocks)
+          (let ((decay-periods (/ blocks-inactive decay-threshold-blocks)))
+            (* decay-periods decay-penalty))
+          u0))
+    u0))
+
+(define-read-only (get-effective-reputation (guardian principal))
+  (match (map-get? guardian-stats { guardian: guardian })
+    stats
+      (let ((current-rep (get reputation-score stats))
+            (decay (calculate-decay-penalty guardian))
+            (decayed-rep (if (> current-rep decay) (- current-rep decay) min-reputation)))
+        (ok decayed-rep))
+    (ok base-reputation)))
+
+(define-public (apply-decay (guardian principal))
+  (let ((stats (unwrap! (map-get? guardian-stats { guardian: guardian }) err-not-found))
+        (decay (calculate-decay-penalty guardian)))
+    (asserts! (> decay u0) err-invalid-score)
+    (let ((current-rep (get reputation-score stats))
+          (new-rep (if (> current-rep decay) (- current-rep decay) min-reputation)))
+      (map-set guardian-stats
+        { guardian: guardian }
+        (merge stats { reputation-score: new-rep }))
+      (ok new-rep))))
